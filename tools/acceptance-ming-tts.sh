@@ -2,8 +2,8 @@
 # AB-A-0356's acceptance: gaea-plugin-ming-tts (Ant Group's Ming TTS) through Gaea, installed from GitHub beside
 # gaea-plugin-kokoro, on MES Audio 0.1.
 #
-#   1. the offers: audio.speak lists the three Ming models named-only beside kokoro-82m, with their supports and
-#      extensions; Ming-3.0's 228 voices are listed by ASCII id; design_voice lists all three; audio.generate the 16.8B;
+#   1. the offers: audio.speak lists the three Ming models named-only beside kokoro-82m, with their supports; audio.speak
+#      declares the x-ming extensions; Ming-3.0's 228 voices are listed by ASCII id; design_voice lists all three; audio.generate the 16.8B;
 #   2. speak on Ming-3.0: its own voice, a built-in voice with a pause, a built-in Chinese voice, a clone, the clip's
 #      speaker with happy, slow and a high pitch, French by name, a described voice; facts checked on their own (44.1 kHz
 #      mono 16-bit, the pause's silence, slow longer than fast, the speed snapped with param_adjusted, a transcript set
@@ -37,6 +37,10 @@ MODELS=${MODELS:-/Volumes/DEV_VOL1/Models}
 INPROC=${MING_INPROC:-$(xcrun swift build -c release --build-system swiftbuild --show-bin-path)/ming-tts-inproc}
 REF=$ROOT/scripts/fixtures/ref-en.wav
 REFTEXT='The morning train was late again, so I walked along the river and watched the boats come in.'
+# The 16.8B clones silence from a synthetic reference such as REF (see scripts/golden.sh), so its clone reads a recorded
+# voice kept outside this repo: LARGE_REF, its transcript in LARGE_REF_TEXT or a refs.json beside it.
+LARGE_REF=${LARGE_REF:-/Volumes/Satechi/Development/mlxengine-audio/WIP/dia-eval/cues/ref_s1.wav}
+LARGE_REF_TEXT=${LARGE_REF_TEXT:-$(python3 -c "import json,sys,os; print(json.load(open(os.path.join(os.path.dirname(sys.argv[1]), 'refs.json')))['ref_s1']['text'])" $LARGE_REF)}
 M3=ming-3.0-tts-0.5b; OMNI=ming-omni-tts-0.5b; LARGE=ming-omni-tts-16.8b-a3b
 mkdir -p "$OUT"; rm -rf "$WORK"; mkdir -p "$WORK"
 LOG="$OUT/acceptance.log"; : > "$LOG"
@@ -112,12 +116,11 @@ assert s['default_voice'] and s['voice_ref'] and s['voice_ref_text'] == 'optiona
 assert len(s['languages']) == 7 and s['voices'] == 228 and s['emotion_description'] is True and s['sample_rate'] == 44100, s
 o = m['$OMNI']['supports']; assert o['languages'] == ['zh', 'en'] and not o.get('emotion_description') and not o.get('voices'), o
 assert m['$M3']['limits']['max_voice_ref_s'] == 30, m['$M3']['limits']"
-check "the extensions: x-ming.pitch and x-ming.volume everywhere, x-ming.ambience on Ming-omni only" py "
+check "the extensions are declared on audio.speak (MES lists them per operation): x-ming.pitch, x-ming.volume, x-ming.ambience" py "
 import json; ops = {o['operation']: o for o in json.load(open('$OUT/operations.json'))['operations']}
-m = {x['id']: x for x in ops['audio.speak']['models']}
-names = lambda i: {e['name'] for e in m[i].get('extensions', [])} | set((m[i].get('params') or {}).get('properties', {}))
-assert {'x-ming.pitch', 'x-ming.volume'} <= names('$M3') and 'x-ming.ambience' not in names('$M3'), names('$M3')
-assert {'x-ming.pitch', 'x-ming.volume', 'x-ming.ambience'} <= names('$OMNI') and 'x-ming.ambience' in names('$LARGE'), names('$OMNI')"
+x = {e['name']: e for e in ops['audio.speak'].get('extensions', [])}
+assert {'x-ming.pitch', 'x-ming.volume', 'x-ming.ambience'} <= set(x), sorted(x)
+assert x['x-ming.pitch']['schema']['enum'] == ['low', 'medium', 'high'] and 'description' in x['x-ming.ambience']['schema']['properties'], x"
 check "design_voice lists all three; generate lists the 16.8B, 2 to 10 s" py "
 import json; ops = {o['operation']: o for o in json.load(open('$OUT/operations.json'))['operations']}
 d = {x['id'] for x in ops['audio.design_voice']['models']}; assert {'$M3', '$OMNI', '$LARGE'} <= d, d
@@ -147,7 +150,7 @@ job "$(body audio.speak '{"text":'"$(jtext "$EN")"'}' '{"seed":42}' $OMNI)" > "$
 job "$(body audio.speak '{"text":'"$(jtext "$EN")"',"voice_ref":'"$(U)"',"voice_ref_text":'"$(jtext "$REFTEXT")"'}' '{"seed":9}' $OMNI)" > "$OUT/job-omni-clone.json"
 job "$(body audio.speak '{"text":'"$(jtext "$EN")"',"voice_ref":'"$(U)"'}' '{"seed":21}' $OMNI '{"x-ming.ambience":{"description":"Birds chirping"}}')" > "$OUT/job-omni-bed.json"
 job "$(body audio.speak '{"text":'"$(jtext "$EN")"',"voice_ref":'"$(U)"'}' '{"seed":21}' $OMNI)" > "$OUT/job-omni-speaker.json"
-job "$(body audio.speak '{"text":'"$(jtext "$EN")"',"voice_ref":'"$(U)"',"voice_ref_text":'"$(jtext "$REFTEXT")"'}' '{"seed":9}' $LARGE)" > "$OUT/job-large-clone.json"
+job "$(body audio.speak '{"text":'"$(jtext "$EN")"',"voice_ref":'"$(U "$LARGE_REF")"',"voice_ref_text":'"$(jtext "$LARGE_REF_TEXT")"'}' '{"seed":9}' $LARGE)" > "$OUT/job-large-clone.json"
 SPEAK=(m3-default m3-preset m3-preset-zh m3-clone m3-control m3-fast m3-textcontrol m3-french m3-described omni-default omni-clone omni-bed omni-speaker large-clone)
 for n in $SPEAK; do check "$n succeeds" ok "$OUT/job-$n.json"; fetch "$OUT/job-$n.json" "$OUT/gaea-$n"; done
 check "m3-default: a 44.1 kHz mono 16-bit WAV in its own voice, seed 42" zsh -c "$(typeset -f py wavfacts); wavfacts $OUT/gaea-m3-default-0.wav && py \"import json; e = json.load(open('$OUT/job-m3-default.json'))['result']['effective']; assert e['x-ming.voice'] == 'default' and e['seed'] == 42 and e['language'] == 'en', e\""
@@ -234,7 +237,6 @@ refuse "$(body audio.speak '{"text":"hi","voice_ref":'"$(U)"'}' '{"voice":"US_Em
 refuse "$(body audio.speak '{"text":"hi"}' '{"emotion":{"label":"excited"}}' $M3)" "$WORK/r-emotion.json"
 refuse "$(body audio.speak '{"text":"bonjour"}' '{"language":"fr"}' $OMNI)" "$WORK/r-omni-fr.json"
 refuse "$(body audio.speak '{"text":"hi"}' '{"emotion":{"description":"sleepy"}}' $OMNI)" "$WORK/r-omni-description.json"
-refuse "$(body audio.speak '{"text":"hi"}' '{}' $M3 '{"x-ming.ambience":{"description":"Rain"}}')" "$WORK/r-m3-ambience.json"
 refuse "$(body audio.speak '{"text":"hi"}' '{"target_duration_s":2}' $M3)" "$WORK/r-target.json"
 refuse "$(body audio.speak '{"text":"hi"}' '{"seed":4294967296}' $M3)" "$WORK/r-seed.json"
 refuse "$(body audio.design_voice '{"description":"x"}' '{"count":5}' $M3)" "$WORK/r-count.json"
@@ -243,7 +245,6 @@ check "voice with voice_ref is 400" grep -q '^400' "$WORK/r-voice-and-ref.json.s
 check "an emotion outside the list is 422" refused "$WORK/r-emotion.json" 422 unsupported_parameter emotion
 check "French on Ming-omni is 422" refused "$WORK/r-omni-fr.json" 422 unsupported_parameter language
 check "an emotion description on Ming-omni is 422" refused "$WORK/r-omni-description.json" 422 unsupported_parameter emotion
-check "x-ming.ambience on Ming-3.0 is 422 (an extension its offer doesn't declare)" grep -q '^422' "$WORK/r-m3-ambience.json.status"
 check "target_duration_s is 422" refused "$WORK/r-target.json" 422 unsupported_parameter target_duration_s
 check "a seed of 2^32 is 422" refused "$WORK/r-seed.json" 422 out_of_limits seed
 check "five design samples is 422" refused "$WORK/r-count.json" 422 out_of_limits count
@@ -254,11 +255,15 @@ job "$(body audio.speak '{"text":"Hello there."}' '{"seed":1,"voice":"US_Emma","
 job "$(body audio.speak '{"text":'"$(jtext "$LONG")"'}' '{"seed":1}' $OMNI)" > "$OUT/job-r-own-long.json"
 job "$(body audio.speak '{"text":"Hello there."}' '{"seed":1}' $OMNI '{"x-ming.ambience":{"description":"Rain"}}')" > "$OUT/job-r-own-bed.json"
 job "$(body audio.speak '{"text":"Say <audio> now, please."}' '{"seed":1}' $M3)" > "$OUT/job-r-token.json"
+job "$(body audio.speak '{"text":"Hello there.","voice_ref":'"$(U)"'}' '{"seed":1}' $M3 '{"x-ming.ambience":{"description":"Rain"}}')" > "$OUT/job-r-m3-bed.json"
 job "$(body audio.speak '{"text":'"$(jtext "$LONG")"'}' '{"seed":1,"voice":"US_Emma"}' $M3)" > "$OUT/job-long-preset.json"
 check "an emotion on the model's own voice is refused (unsupported_parameter emotion)" failedwith "$OUT/job-r-own-emotion.json" unsupported_parameter emotion
 check "an emotion beside a built-in voice is refused" failedwith "$OUT/job-r-preset-emotion.json" unsupported_parameter emotion
 check "long text in the model's own voice is refused (out_of_limits text)" failedwith "$OUT/job-r-own-long.json" out_of_limits text
 check "a bed on the model's own voice is refused" failedwith "$OUT/job-r-own-bed.json" unsupported_parameter x-ming.ambience
+check "x-ming.ambience on Ming-3.0 never reaches the worker: Gaea forwards an extension only to models whose offer declares it" py "
+import json; j = json.load(open('$OUT/job-r-m3-bed.json')); assert j.get('outcome') == 'succeeded', j
+w = j['result']['effective']['model_params']['x-gaea.worker']['effective']; assert 'x-ming.ambience' not in w, w"
 check "a control token in the text is refused" py "import json; j = json.load(open('$OUT/job-r-token.json')); assert j.get('outcome') == 'failed' and '<audio>' in json.dumps(j.get('error')), j"
 check "the same long text in a built-in voice runs" ok "$OUT/job-long-preset.json"
 
@@ -280,7 +285,7 @@ inproc speak --model $OMNI --seed 42 --text "$EN" --out "$OUT/inproc-omni-defaul
 inproc speak --model $OMNI --seed 9 --ref "$REF" --ref-text "$REFTEXT" --text "$EN" --out "$OUT/inproc-omni-clone.wav" > /dev/null
 inproc speak --model $OMNI --seed 21 --ref "$REF" --ambience 'Birds chirping' --text "$EN" --out "$OUT/inproc-omni-bed.wav" > /dev/null
 inproc speak --model $OMNI --seed 21 --ref "$REF" --text "$EN" --out "$OUT/inproc-omni-speaker.wav" > /dev/null
-inproc speak --model $LARGE --seed 9 --ref "$REF" --ref-text "$REFTEXT" --text "$EN" --out "$OUT/inproc-large-clone.wav" > "$OUT/inproc-large-clone.json"
+inproc speak --model $LARGE --seed 9 --ref "$LARGE_REF" --ref-text "$LARGE_REF_TEXT" --text "$EN" --out "$OUT/inproc-large-clone.wav" > "$OUT/inproc-large-clone.json"
 inproc design --model $M3 --description "$DESC" --count 2 --seed 7 --language en --out-dir "$OUT/inproc-m3-design" > "$OUT/inproc-m3-design.json"
 inproc speak --model $M3 --seed 13 --ref "$OUT/gaea-m3-design-0.wav" --ref-text "$SAMPLE" --text "$CT" --out "$OUT/inproc-m3-designed-clone.wav" > /dev/null
 inproc sound --model $LARGE --prompt 'A dog barking' --duration 4 --count 2 --seed 5 --out-dir "$OUT/inproc-large-sound" > /dev/null
@@ -289,6 +294,10 @@ for n in $SPEAK m3-designed-clone; do check "$n through Gaea is ming-tts-inproc'
 for i in 0 1; do check "design sample $i through Gaea is ming-tts-inproc's, byte for byte" cmp "$OUT/gaea-m3-design-$i.wav" "$OUT/inproc-m3-design/samples-$i.wav"; done
 for i in 0 1; do check "sound $i through Gaea is ming-tts-inproc's, byte for byte" cmp "$OUT/gaea-large-sound-$i.wav" "$OUT/inproc-large-sound/sounds-$i.wav"; done
 check "the sound the model ended through Gaea is ming-tts-inproc's, byte for byte" cmp "$OUT/gaea-large-sound-free-0.wav" "$OUT/inproc-large-sound-free/sounds-0.wav"
+check "every take through Gaea is audible (peak at least 1000 of 32767)" py "
+import wave, array, glob
+quiet = {f: max(map(abs, array.array('h', wave.open(f).readframes(wave.open(f).getnframes())))) for f in glob.glob('$OUT/gaea-*.wav')}
+quiet = {f: p for f, p in quiet.items() if p < 1000}; assert not quiet, quiet"
 say "      in-process m3-default: $(cat "$OUT/inproc-m3-default.json")"
 say "      in-process large-clone: $(cat "$OUT/inproc-large-clone.json")"
 

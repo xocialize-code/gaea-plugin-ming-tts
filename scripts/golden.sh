@@ -9,7 +9,7 @@
 # Cases. Ming-3.0: its own voice, a built-in English voice with a pause, a built-in Chinese voice, a clone of
 # scripts/fixtures/ref-en.wav, the clip's speaker with happy, slow and x-ming.pitch high, French by name, a voice
 # described by emotion.description, two designed samples (seed 7 and 8) and the first cloned back with its text.
-# Ming-omni: its own voice, a clone, the clip's speaker over a bird bed, a designed sample. The 16.8B: a clone, two 4 s
+# Ming-omni: its own voice, a clone, the clip's speaker over a bird bed, a designed sample. The 16.8B: a clone of LARGE_REF, two 4 s
 # sounds (seed 5 and 6), and a sound the model ends itself.
 set -uo pipefail
 ROOT=${0:A:h:h}
@@ -18,6 +18,11 @@ OUT=${1:?out dir}; mkdir -p $OUT
 B=$ROOT/dist/ming-tts.gaeaplugin
 REF=$ROOT/scripts/fixtures/ref-en.wav
 REFTEXT='The morning train was late again, so I walked along the river and watched the boats come in.'
+# The 16.8B clones silence from a synthetic reference (macOS say, or Ming-3.0's own US_Emma), whatever its length or rate,
+# and clones a natural recording well; so its clone case reads a recorded voice kept outside this repo (LARGE_REF, with
+# its transcript in LARGE_REF_TEXT or a refs.json beside it). Without one the case is skipped, and says so.
+LARGE_REF=${LARGE_REF:-/Volumes/Satechi/Development/mlxengine-audio/WIP/dia-eval/cues/ref_s1.wav}
+LARGE_REF_TEXT=${LARGE_REF_TEXT:-$(python3 -c "import json,sys,os; print(json.load(open(os.path.join(os.path.dirname(sys.argv[1]), 'refs.json')))['ref_s1']['text'])" $LARGE_REF 2>/dev/null)}
 MODELS=${CHECK_MODELS_ROOT:-/Volumes/DEV_VOL1/Models}
 ONLY=(${=MODELS_ONLY:-ming-3.0-tts-0.5b ming-omni-tts-0.5b ming-omni-tts-16.8b-a3b})
 SWIFTPM=(-c release --build-system swiftbuild)
@@ -27,10 +32,11 @@ LOG=$OUT/golden.log; : > $LOG
 pass=0; fail=0
 say() { print -r -- "$*" | tee -a $LOG }
 say "# Ming TTS golden check $(date -u +%FT%TZ): $(python3 -c "import json; m=json.load(open('$B/Contents/Resources/manifest.json')); print(m['id'], m['version'])")"
-same() { # name, gpp wav, inproc wav
+same() { # name, gpp wav, inproc wav: byte for byte, and audible (a silent take matching a silent take proves nothing)
   local a=$(shasum -a 256 $2 2>/dev/null | cut -c1-16) b=$(shasum -a 256 $3 2>/dev/null | cut -c1-16)
-  if [[ -n $a && $a == $b ]]; then pass=$((pass+1)); say "PASS  $1: byte-identical, sha256 $a…"
-  else fail=$((fail+1)); say "FAIL  $1: differs ($a… / $b…)"; fi
+  local p=$(python3 -c "import wave,array,sys; w=wave.open(sys.argv[1]); a=array.array('h',w.readframes(w.getnframes())); print(max(map(abs,a)))" $2 2>/dev/null)
+  if [[ -n $a && $a == $b ]] && (( ${p:-0} >= 1000 )); then pass=$((pass+1)); say "PASS  $1: byte-identical, sha256 $a…, peak $p"
+  else fail=$((fail+1)); say "FAIL  $1: ${p:+peak $p, }sha256 $a… / $b…"; fi
 }
 outputs() { grep -o '"path":"[^"]*"' $1 | sed 's/"path":"//; s/"$//; s/\\\//\//g' }
 lane() { [[ $1 == ming-omni-tts-16.8b-a3b ]] && print int4 || print bf16 }
@@ -86,7 +92,10 @@ fi
 
 if (( ${ONLY[(I)ming-omni-tts-16.8b-a3b]} )); then
   M=ming-omni-tts-16.8b-a3b
-  speak large-clone $M 9 '{}' "$EN" CLONE --ref $REF --ref-text "$REFTEXT"
+  if [[ -f $LARGE_REF && -n $LARGE_REF_TEXT ]]; then
+    LCLONE=(--input "voice_ref=$LARGE_REF" --text "voice_ref_text=$LARGE_REF_TEXT")
+    speak large-clone $M 9 '{}' "$EN" LCLONE --ref $LARGE_REF --ref-text "$LARGE_REF_TEXT"
+  else say "SKIP  large-clone: no recorded reference (LARGE_REF)"; fi
   gpp large-sound $M audio.generate 5 '{"duration_s":4,"count":2}' --text "prompt=A dog barking"
   $INPROC sound --model $M --prompt 'A dog barking' --duration 4 --count 2 --seed 5 --models-root "$MODELS" --out-dir $OUT/large-sound-inproc 2>> $LOG | tail -1 > $OUT/large-sound-inproc.json
   say "      large-sound: over GPP $(grep -o 'ran in [0-9.]* s' $OUT/large-sound-gpp.log | head -1); in-process $(cat $OUT/large-sound-inproc.json)"
@@ -95,7 +104,7 @@ if (( ${ONLY[(I)ming-omni-tts-16.8b-a3b]} )); then
   gpp large-sound-free $M audio.generate 8 '{}' --text "prompt=Thunder rumbling in the distance"
   $INPROC sound --model $M --prompt 'Thunder rumbling in the distance' --seed 8 --models-root "$MODELS" --out-dir $OUT/large-sound-free-inproc 2>> $LOG | tail -1 > $OUT/large-sound-free-inproc.json
   same "large sound the model ended (seed 8)" $OUT/large-sound-free-gpp-0.wav $OUT/large-sound-free-inproc/sounds-0.wav
-  say "      16.8B worker peak (phys_footprint, host read): $(peak large-clone) bytes"
+  say "      16.8B worker peak (phys_footprint, host read): $(peak large-sound) bytes"
 fi
 
 for s in $OUT/*.gpp; do

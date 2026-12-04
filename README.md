@@ -56,6 +56,11 @@ same way.
 **Other rules.** `[pause Ns]` adds silence. Numbers are read as written, so spell them out. There's no intensity
 (`emotion_intensity_ignored`). The limit is 1,000 characters.
 
+**Clone from a recording.** The 16.8B returns a near-silent take, with no error, when it clones from a synthetic voice
+(macOS `say`, or Ming-3.0's own built-in voices). It clones a recorded voice well. Ming-omni 0.5B did the same once in
+three seeds from `say`. Using the clip for its speaker alone (no transcript) works with both. This is reported to the
+package (mlx-ming-tts-swift); the plugin passes on what the package returns.
+
 ## `audio.design_voice`
 
 Describe a voice in words (Chinese descriptions work best) and get 1 to 4 samples at seed + i. Without `text`, each
@@ -86,7 +91,9 @@ tools/acceptance-ming-tts.sh <out-dir>  # through Gaea, installed from GitHub
 ```
 
 The checks read the weights from `CHECK_MODELS_ROOT`, which defaults to `/Volumes/DEV_VOL1/Models`, and never download
-anything. `scripts/fixtures/ref-en.wav` is the reference clip they clone, made with macOS's `say`.
+anything. `scripts/fixtures/ref-en.wav` is the reference clip they clone, made with macOS's `say`. The 16.8B's clone case needs a
+recorded voice instead (see above): `LARGE_REF`, with its transcript in `LARGE_REF_TEXT`, kept outside this repo. Every
+take must also be audible (peak at least 1000), so a silent take can't pass by matching a silent take.
 `ming-tts-inproc speak|design|sound …` runs the same packages in-process with the worker's requests and seeding, for
 comparison. `tools/make-voices.swift` regenerates `Sources/MingTTSPlugin/Voices.swift` from the package's voice names.
 
