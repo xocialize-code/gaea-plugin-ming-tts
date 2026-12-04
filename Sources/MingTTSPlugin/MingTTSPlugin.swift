@@ -9,8 +9,11 @@ import MingTTSCore
 // gaea-plugin-ming-tts: Ant Group's Ming TTS family on MES Audio 0.1 (AB-A-0356), from mlx-ming-tts-swift 0.2.0. Three
 // models, each one engine package, each named-only (no request reaches one unless it names the model):
 //
-// - `ming-3.0-tts-0.5b` (Ming3Package, MIT weights): audio.speak in seven languages, in its own voice, one of 228
-//   built-in voices, or a voice from a reference clip; audio.design_voice.
+// - `ming-3.0-tts-0.5b` (Ming3Package, MIT weights): audio.speak in seven languages, in its own voice or a voice from a
+//   reference clip, with the controls; audio.design_voice.
+// - `ming-3.0-tts-0.5b-voices` (the same package and weights, loaded separately, 0.1.1): audio.speak in the 228 built-in
+//   voices and nothing else. A built-in voice takes no control, and MES gates each offer's parameters on their own, so
+//   an offer listing voices and emotions would promise a pair the model refuses (MES conformance AUDIO-006).
 // - `ming-omni-tts-0.5b` (MingOmniPackage, Apache-2.0): audio.speak in Chinese and English, the better cloner, and a sound
 //   bed under the speech in the same pass (`x-ming.ambience`); audio.design_voice.
 // - `ming-omni-tts-16.8b-a3b` (MingOmniLargePackage, Apache-2.0, 4-bit): Ming-omni's speech on a mixture-of-experts
@@ -23,6 +26,9 @@ import MingTTSCore
 //   a described voice, or the model's own; emotion, speed and the `x-ming.*` controls apply here. A request with a
 //   transcript AND a control runs in control mode, the transcript set aside (`voice_ref_text_ignored`), because the
 //   model ignores controls beside one; so does a clone reference over 12 s, which the model can't clone from.
+//
+// A clone the model can't finish (its step budget; a transcript that doesn't match the clip, or a clip that isn't clear
+// speech) is drawn again whole in the clip's speaker, with `voice_ref_text_ignored` and `x-ming.clone_fallback` (0.1.1).
 //
 // What the packages refuse, the worker refuses before anything runs, with the MES code: a control on the model's own
 // voice (it needs a speaker to hold), a control beside a built-in voice (the voice is itself the caption), and more than
@@ -38,6 +44,10 @@ import MingTTSCore
 /// The three models.
 public enum Variant: String, Sendable, CaseIterable {
     case ming3 = "ming-3.0-tts-0.5b"
+    /// Ming-3.0's 228 built-in voices, a model of their own (0.1.1): a built-in voice takes no control, and MES gates
+    /// each offer's parameters on their own, so the voices and the controls can't share one offer. Same weights,
+    /// loaded separately.
+    case ming3Voices = "ming-3.0-tts-0.5b-voices"
     case omni = "ming-omni-tts-0.5b"
     case omniLarge = "ming-omni-tts-16.8b-a3b"
 
@@ -45,16 +55,19 @@ public enum Variant: String, Sendable, CaseIterable {
     public var title: String {
         switch self {
         case .ming3: "Ming-3.0-tts 0.5B"
+        case .ming3Voices: "Ming-3.0-tts 0.5B, built-in voices"
         case .omni: "Ming-omni-tts 0.5B"
         case .omniLarge: "Ming-omni-tts 16.8B-A3B"
         }
     }
     /// The languages each speaks (MES base subtags).
-    public var languages: [String] { self == .ming3 ? ["zh", "en", "de", "es", "fr", "ja", "ko"] : ["zh", "en"] }
-    /// Ming-3.0 takes a freeform direction (`emotion.description`); Ming-omni a label only.
+    public var languages: [String] { isMing3 ? ["zh", "en", "de", "es", "fr", "ja", "ko"] : ["zh", "en"] }
+    /// Ming-3.0's checkpoint, either id.
+    public var isMing3: Bool { self == .ming3 || self == .ming3Voices }
+    /// Ming-3.0 takes a freeform direction (`emotion.description`); Ming-omni a label only; built-in voices none.
     public var emotionDescription: Bool { self == .ming3 }
-    public var builtInVoices: Bool { self == .ming3 }
-    public var ambience: Bool { self != .ming3 }
+    public var builtInVoices: Bool { self == .ming3Voices }
+    public var ambience: Bool { !isMing3 }
 }
 
 public let maxTextChars = 1000, maxDescriptionChars = 300, maxSamples = 4
@@ -66,7 +79,7 @@ public let emotions = ["neutral", "happy", "sad", "angry", "afraid", "disgusted"
 
 public func lanes(_ v: Variant) -> [LaneDefinition] {
     switch v {
-    case .ming3: [LaneDefinition(id: "bf16", default: true, configuration: Ming3Configuration())]
+    case .ming3, .ming3Voices: [LaneDefinition(id: "bf16", default: true, configuration: Ming3Configuration())]
     case .omni: [LaneDefinition(id: "bf16", default: true, configuration: MingOmniConfiguration())]
     case .omniLarge: [LaneDefinition(id: "int4", default: true, configuration: MingOmniLargeConfiguration())]
     }
@@ -78,7 +91,7 @@ func refusal(_ message: String, param: String, mesCode: String = "unsupported_pa
 
 /// The package's own check of an engine request, before anything runs: what it would refuse is refused now.
 func check(_ request: TTSRequest, _ v: Variant) throws {
-    let variant: MingVariant = switch v { case .ming3: .ming3; case .omni: .omni; case .omniLarge: .omniLarge }
+    let variant: MingVariant = switch v { case .ming3, .ming3Voices: .ming3; case .omni: .omni; case .omniLarge: .omniLarge }
     do { _ = try MingPlan.make(request, variant: variant) } catch let error as PackageError {
         if case .unsupportedRequestFeature(let what) = error { throw GPPError(.invalidRequest, "\(v.title): \(what)") }
         throw error
@@ -140,7 +153,7 @@ public func speakPlan(_ v: Variant, text: String?, voice: String?, reference wav
 
     // Language: a gate on Ming-omni; Ming-3.0's language line, from the script when none is named.
     let lang = try language(tag, among: v.languages, model: v.title)
-    if v == .ming3 {
+    if v.isMing3 {
         let names = ["zh": "Chinese", "en": "English", "de": "German", "es": "Spanish", "fr": "French", "ja": "Japanese", "ko": "Korean"]
         if let lang { controls["language"] = .string(names[lang]!) }
         effective["language"] = .string(lang ?? scriptLanguage(text))
@@ -220,17 +233,22 @@ public func speakPlan(_ v: Variant, text: String?, voice: String?, reference wav
     var clip: Data?
     var script: String?
     if let voice {
-        guard v.builtInVoices else { throw refusal("\(v.title) has no built-in voices.", param: "voice") }
+        guard v.builtInVoices else {
+            throw refusal("\(v.title) has no built-in voices\(v == .ming3 ? "; \(Variant.ming3Voices.id) speaks them" : "").", param: "voice")
+        }
         guard let entry = builtInVoices.first(where: { $0.id == voice }) else {
             throw refusal("\(v.title) has no voice \(voice).", param: "voice", mesCode: "invalid_request")
         }
         guard !hasControl else {
-            throw refusal("A built-in voice is itself the delivery: it takes no \(controlParam). Pick a voice that has the emotion (ling-xinyuan-happy), or speak from a reference clip.",
+            throw refusal("A built-in voice is itself the delivery: it takes no \(controlParam). Pick a voice that has the emotion (ling-xinyuan-happy), or speak from a reference clip on \(Variant.ming3.id).",
                           param: controlParam)
         }
         preset = entry.name
         mode = .preset
         effective["voice"] = .string(voice)
+    } else if v.builtInVoices {
+        throw refusal("\(v.title) speaks only its built-in voices: name one in voice. \(Variant.ming3.id) speaks in its own voice or a clip's.",
+                      param: wav == nil ? "voice" : "voice_ref", mesCode: wav == nil ? "invalid_request" : "unsupported_parameter")
     } else if let wav {
         let (checked, seconds, refWarnings) = try reference(wav)
         clip = checked
@@ -293,6 +311,35 @@ public func draw(_ request: any WireRequest, run: (any WireRequest) async throws
     throw GPPError(.modelError, "Ming returned no audio.")
 }
 
+/// Whether `error` is the package's refusal to return a take it couldn't finish (its step budget).
+func ranOutOfSteps(_ error: any Error) -> Bool { "\(error)".contains("within its step budget") }
+
+extension SpeakPlan {
+    /// The plan in control mode: the clip's speaker, the transcript set aside, with a warning that says so.
+    public func speakerFallback() -> SpeakPlan {
+        var plan = self
+        plan.mode = .speaker
+        plan.transcript = nil
+        plan.effective["x-ming.voice"] = .string(VoiceMode.speaker.rawValue)
+        plan.effective["x-ming.clone_fallback"] = true
+        plan.warnings.append(Warning(code: "voice_ref_text_ignored",
+            message: "\(variant.title) couldn't finish a clone from this clip and its transcript (they may not match, or the clip isn't clear speech), so it spoke in the clip's speaker alone: the voice is near the clip's, not a clone of it.",
+            param: "voice_ref_text"))
+        return plan
+    }
+}
+
+/// The take for `plan`: every piece drawn and joined. A clone the model can't finish is drawn again whole in the
+/// clip's speaker (control mode), with `voice_ref_text_ignored`; the plan that ran is returned with the audio.
+public func speakTake(_ plan: SpeakPlan, run: @escaping (any WireRequest) async throws -> any CapabilityResponse) async throws -> (pcm: Data, plan: SpeakPlan) {
+    do {
+        return (try await speak(plan.pieces) { words in try await draw(request(plan, words: words), run: run) }, plan)
+    } catch where plan.mode == .clone && ranOutOfSteps(error) {
+        let fallback = plan.speakerFallback()
+        return (try await speak(fallback.pieces) { words in try await draw(request(fallback, words: words), run: run) }, fallback)
+    }
+}
+
 func speakOperation(_ v: Variant) -> EngineOperation {
     EngineOperation("audio.speak") { job, session in
         let plan = try speakPlan(v, text: try job.text("text"), voice: job.param("voice")?.stringValue,
@@ -301,10 +348,10 @@ func speakOperation(_ v: Variant) -> EngineOperation {
                                  emotion: job.param("emotion"), speed: job.param("speed")?.doubleValue,
                                  pitch: job.param(pitchParam)?.stringValue, volume: job.param(volumeParam)?.stringValue,
                                  ambience: job.param(ambienceParam), seed: seed(job))
-        let pcm = try await speak(plan.pieces) { words in try await draw(request(plan, words: words)) { try await session.run($0) } }
+        let (pcm, ran) = try await speakTake(plan) { try await session.run($0) }
         let url = session.outputDir.appending(path: "audio-0.wav")
         try wav16(pcm).write(to: url)
-        return RunResult(outputs: [.file("audio", url, mediaType: "audio/wav")], effective: plan.effective, warnings: plan.warnings)
+        return RunResult(outputs: [.file("audio", url, mediaType: "audio/wav")], effective: ran.effective, warnings: ran.warnings)
     }
 }
 
@@ -359,7 +406,7 @@ public func designPlan(_ v: Variant, description: String?, text: String?, langua
 /// seed + i.
 public func request(_ plan: DesignPlan, sample i: Int) -> TTSRequest {
     var meta: MetaData = ["seed": .int(Int(plan.seed) + i), "style": .string(plan.description)]
-    if plan.variant == .ming3 {
+    if plan.variant.isMing3 {
         let names = ["zh": "Chinese", "en": "English", "de": "German", "es": "Spanish", "fr": "French", "ja": "Japanese", "ko": "Korean"]
         meta["language"] = .string(names[plan.language]!)
     }
@@ -445,7 +492,7 @@ let generateOperation = EngineOperation("audio.generate") { job, session in
 
 func license(_ v: Variant) -> JSONValue {
     switch v {
-    case .ming3: ["spdx": "MIT", "commercial_use": true, "terms_url": "https://huggingface.co/mlx-community/Ming-3.0-tts-0.5B-bf16"]
+    case .ming3, .ming3Voices: ["spdx": "MIT", "commercial_use": true, "terms_url": "https://huggingface.co/mlx-community/Ming-3.0-tts-0.5B-bf16"]
     case .omni: ["spdx": "Apache-2.0", "commercial_use": true, "terms_url": "https://huggingface.co/inclusionAI/Ming-omni-tts-0.5B"]
     case .omniLarge: ["spdx": "Apache-2.0", "commercial_use": true, "terms_url": "https://huggingface.co/inclusionAI/Ming-omni-tts-16.8B-A3B"]
     }
@@ -455,6 +502,8 @@ func model(_ v: Variant) -> ModelDefinition {
     switch v {
     case .ming3:
         .engine(Ming3Package.self, id: v.id, title: v.title, lanes: lanes(v), operations: [speakOperation(v), designOperation(v)])
+    case .ming3Voices:
+        .engine(Ming3Package.self, id: v.id, title: v.title, lanes: lanes(v), operations: [speakOperation(v)])
     case .omni:
         .engine(MingOmniPackage.self, id: v.id, title: v.title, lanes: lanes(v), operations: [speakOperation(v), designOperation(v)])
     case .omniLarge:
@@ -507,16 +556,18 @@ func offers(_ v: Variant) -> [PluginManifest.Offer] {
     let speakNotes: String
     switch v {
     case .ming3:
-        speakNotes = "Ming-3.0 (Ant Group): 44.1 kHz speech in Chinese, English, German, Spanish, French, Japanese and Korean (name the language for German, Spanish and French). Three ways to a voice: its own (one sentence), one of 228 built-in voices (many with an emotion built in), or a reference clip, cloned with its transcript (up to 12 s) or used for its speaker alone. Emotion, speed and x-ming.pitch / x-ming.volume need the clip without its transcript; emotion.description directs the delivery in words, or alone describes a voice for one sentence. Speed has three steps. [pause 1s] adds silence. Numbers are read as written: spell them out. Clone a voice only with its owner's consent."
+        speakNotes = "Ming-3.0 (Ant Group): 44.1 kHz speech in Chinese, English, German, Spanish, French, Japanese and Korean (name the language for German, Spanish and French). Two ways to a voice: its own (one sentence), or a reference clip, cloned with its transcript (up to 12 s) or used for its speaker alone; the 228 built-in voices are ming-3.0-tts-0.5b-voices. Emotion, speed and x-ming.pitch / x-ming.volume need the clip without its transcript; emotion.description directs the delivery in words, or alone describes a voice for one sentence. Speed has three steps. [pause 1s] adds silence. Numbers are read as written: spell them out. Clone a voice only with its owner's consent. It shares Ming-3.0's weights with ming-3.0-tts-0.5b-voices but loads separately: both resident cost a second 3.4 GB."
+    case .ming3Voices:
+        speakNotes = "Ming-3.0 (Ant Group) in its 228 built-in voices: name one in voice (each lists its language; many carry an emotion in the voice, such as ling-xinyuan-happy). 44.1 kHz speech in Chinese, English, German, Spanish, French, Japanese and Korean (name the language for German, Spanish and French), any length. A built-in voice is itself the delivery, so this offer takes no emotion, speed or reference clip: those are ming-3.0-tts-0.5b's. [pause 1s] adds silence. Numbers are read as written: spell them out. It shares Ming-3.0's weights with ming-3.0-tts-0.5b but loads separately: both resident cost a second 3.4 GB."
     case .omni:
         speakNotes = "Ming-omni (Ant Group): 44.1 kHz speech in Chinese and English, the better cloner of the two 0.5B models. Its own voice (one sentence), or a reference clip, cloned with its transcript (up to 12 s) or used for its speaker alone. With the clip alone: an emotion label (angry works best), three speeds, x-ming.pitch, x-ming.volume, and x-ming.ambience, a sound bed under the speech in the same pass. [pause 1s] adds silence. Numbers are read as written: spell them out. Clone a voice only with its owner's consent."
     case .omniLarge:
         speakNotes = "Ming-omni 16.8B-A3B (Ant Group), 4-bit, about 10.6 GB: Ming-omni's speech on a mixture-of-experts backbone, in Chinese and English. Its own voice (one sentence), or a reference clip, cloned with its transcript (up to 12 s) or used for its speaker alone, with an emotion label, three speeds, x-ming.pitch, x-ming.volume and x-ming.ambience (a sound bed). [pause 1s] adds silence. Numbers are read as written: spell them out. Clone a voice only with its owner's consent."
     }
-    var speakSupports: [String: JSONValue] = [
-        "default_voice": true, "voice_ref": true, "voice_ref_text": "optional", "languages": langs,
-        "emotions": .array(emotions.map { .string($0) }), "speed": true, "cues": ["pause"],
-    ]
+    var speakSupports: [String: JSONValue] = v.builtInVoices
+        ? ["default_voice": false, "voice_ref": false, "voice_ref_text": "unused", "languages": langs, "speed": false, "cues": ["pause"]]
+        : ["default_voice": true, "voice_ref": true, "voice_ref_text": "optional", "languages": langs,
+           "emotions": .array(emotions.map { .string($0) }), "speed": true, "cues": ["pause"]]
     if v.emotionDescription { speakSupports["emotion_description"] = true }
     var voices: [JSONValue]?
     if v.builtInVoices {
@@ -527,16 +578,20 @@ func offers(_ v: Variant) -> [PluginManifest.Offer] {
             return .object(fields)
         }
     }
+    var speakLimits: [String: JSONValue] = ["max_text_chars": .int(Int64(maxTextChars))]
+    if !v.builtInVoices { speakLimits["max_voice_ref_s"] = .double(maxVoiceRefSeconds) }
+    // A built-in voice takes no control, so the voices offer declares no extensions (Gaea forwards none to it).
     var result = [
         PluginManifest.Offer(operation: "audio.speak", profile: "audio", model: offerModel(
-            v, notes: speakNotes, supports: speakSupports,
-            limits: ["max_text_chars": .int(Int64(maxTextChars)), "max_voice_ref_s": .double(maxVoiceRefSeconds)]),
-            params: params(v), voices: voices),
-        PluginManifest.Offer(operation: "audio.design_voice", profile: "audio", model: offerModel(
+            v, notes: speakNotes, supports: speakSupports, limits: speakLimits),
+            params: v.builtInVoices ? nil : params(v), voices: voices),
+    ]
+    if !v.builtInVoices {
+        result.append(PluginManifest.Offer(operation: "audio.design_voice", profile: "audio", model: offerModel(
             v, notes: "A voice described in words (Chinese descriptions work best), heard reading one sentence at 44.1 kHz. Keep the sample you like as an asset and clone it with voice_ref and its text.",
             supports: ["languages": langs],
-            limits: ["max_text_chars": .int(Int64(maxDescriptionChars)), "max_count": .int(Int64(maxSamples))])),
-    ]
+            limits: ["max_text_chars": .int(Int64(maxDescriptionChars)), "max_count": .int(Int64(maxSamples))])))
+    }
     if v == .omniLarge {
         result.append(PluginManifest.Offer(operation: "audio.generate", profile: "audio", model: offerModel(
             v, notes: "Sound effects from a short English description of one event or ambience (\"A dog barking\", \"Ocean waves crashing on the beach\"), 2 to 10 s at 44.1 kHz. Lands about two prompts in three: thunder, birds, dogs, waves, applause and doors reliably, fire and footsteps rarely. Without duration_s the model ends the sound itself, at about 10.5 s. No negative prompt.",
@@ -548,8 +603,8 @@ func offers(_ v: Variant) -> [PluginManifest.Offer] {
 }
 
 public let mingTTSPlugin = GaeaPluginDefinition(
-    id: "com.xocialize.gaea.ming-tts", version: "0.1.0", minGaea: "1.13.0", team: "CFZS6RXUCP",
+    id: "com.xocialize.gaea.ming-tts", version: "0.1.1", minGaea: "1.13.0", team: "CFZS6RXUCP",
     repo: "https://github.com/xocialize-code/gaea-plugin-ming-tts", title: "Ming TTS",
-    summary: "Ant Group's Ming TTS: Ming-3.0 (seven languages, 228 built-in voices), Ming-omni (Chinese and English, speech over a sound bed) and Ming-omni 16.8B-A3B (also sound effects), for speech in a voice of their own, a built-in or a cloned one (MES audio.speak), designed voices (audio.design_voice) and sounds (audio.generate). Every model is named-only.",
+    summary: "Ant Group's Ming TTS: Ming-3.0 (seven languages; its 228 built-in voices as a model of their own), Ming-omni (Chinese and English, speech over a sound bed) and Ming-omni 16.8B-A3B (also sound effects), for speech in a voice of their own, a built-in or a cloned one (MES audio.speak), designed voices (audio.design_voice) and sounds (audio.generate). Every model is named-only.",
     license: "MIT", executable: "gaea-ming-tts-worker",
     models: Variant.allCases.map(model), offers: Variant.allCases.flatMap(offers))

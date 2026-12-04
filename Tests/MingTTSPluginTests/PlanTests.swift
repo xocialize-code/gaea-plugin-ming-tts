@@ -40,9 +40,9 @@ func plan(_ v: Variant = .ming3, text: String = "Hello there.", voice: String? =
 
 @Test func voiceModes() throws {
     #expect(try plan().mode == .default)
-    #expect(try plan(voice: "US_Emma").mode == .preset)
-    #expect(try plan(voice: "US_Emma").preset == "US_Emma")
-    #expect(try plan(voice: "ling-xiaorou").preset == "灵小柔")
+    #expect(try plan(.ming3Voices, voice: "US_Emma").mode == .preset)
+    #expect(try plan(.ming3Voices, voice: "US_Emma").preset == "US_Emma")
+    #expect(try plan(.ming3Voices, voice: "ling-xiaorou").preset == "灵小柔")
     #expect(try plan(ref: ref, transcript: refText).mode == .clone)
     #expect(try plan(ref: ref).mode == .speaker)
     #expect(try plan(emotion: ["description": "a calm, low male voice"]).mode == .described)
@@ -58,15 +58,18 @@ func plan(_ v: Variant = .ming3, text: String = "Hello there.", voice: String? =
 @Test func refusalsBeforeAnythingRuns() {
     #expect(code { try plan(emotion: ["label": "happy"]) } == "unsupported_parameter")          // a control on the own voice
     #expect(code { try plan(speed: 0.7) } == "unsupported_parameter")
-    #expect(code { try plan(voice: "US_Emma", emotion: ["label": "happy"]) } == "unsupported_parameter")
-    #expect(code { try plan(voice: "nobody") } == "invalid_request")
+    #expect(code { try plan(.ming3Voices, voice: "US_Emma", emotion: ["label": "happy"]) } == "unsupported_parameter")
+    #expect(code { try plan(.ming3Voices, voice: "nobody") } == "invalid_request")
+    #expect(code { try plan(voice: "US_Emma") } == "unsupported_parameter")                       // the voices are their own model
+    #expect(code { try plan(.ming3Voices) } == "invalid_request")                                 // which needs one named
+    #expect(code { try plan(.ming3Voices, ref: ref) } == "unsupported_parameter")
     #expect(code { try plan(.omni, voice: "US_Emma") } == "unsupported_parameter")
     #expect(code { try plan(ambience: ["description": "Rain"]) } == "unsupported_parameter")    // Ming-3.0 has no bed
     #expect(code { try plan(.omni, emotion: ["description": "sad"]) } == "unsupported_parameter")
     #expect(code { try plan(.omni, language: "fr") } == "unsupported_parameter")
     let long = String(repeating: "This sentence is long enough to need more than one take. ", count: 3)
     #expect(code { try plan(text: long) } == "out_of_limits")
-    #expect(code { try plan(text: long, voice: "US_Emma") } == nil)
+    #expect(code { try plan(.ming3Voices, text: long, voice: "US_Emma") } == nil)
     #expect(code { try plan(text: long, ref: ref) } == nil)
     #expect(code { try plan(ref: ref, emotion: ["description": "happy"], speed: 0.7) } == "unsupported_parameter")
     #expect(code { try plan(text: "Say <audio> now.") } == "invalid_request")                   // the package's own check
@@ -80,4 +83,24 @@ func plan(_ v: Variant = .ming3, text: String = "Hello there.", voice: String? =
     #expect(code { try soundPlan(prompt: "A dog barking", negativePrompt: "cats", seconds: nil, count: 1, seed: 1) } == "unsupported_parameter")
     #expect(code { try soundPlan(prompt: "A dog barking", negativePrompt: nil, seconds: 12, count: 1, seed: 1) } == "out_of_limits")
     #expect(request(try soundPlan(prompt: "A dog barking", negativePrompt: nil, seconds: 4, count: 2, seed: 5), sound: 1).seed == 6)
+}
+
+@Test func theSplit() {
+    let m = mingTTSPlugin
+    let ids = m.offers.map { "\($0.operation) \($0.model["id"]?.stringValue ?? "")" }
+    #expect(ids.contains("audio.speak ming-3.0-tts-0.5b-voices") && !ids.contains("audio.design_voice ming-3.0-tts-0.5b-voices"))
+    let main = m.offers.first { $0.operation == "audio.speak" && $0.model["id"]?.stringValue == "ming-3.0-tts-0.5b" }!
+    let voices = m.offers.first { $0.operation == "audio.speak" && $0.model["id"]?.stringValue == "ming-3.0-tts-0.5b-voices" }!
+    #expect(main.voices == nil && main.model["supports"]?["voices"] == nil && main.model["supports"]?["emotions"] != nil)
+    #expect(voices.voices?.count == 228 && voices.model["supports"]?["emotions"] == nil && voices.params == nil)
+    #expect(voices.model["supports"]?["voice_ref"] == false && voices.model["supports"]?["default_voice"] == false)
+}
+
+@Test func aCloneThatCantFinishFallsBackToTheSpeaker() throws {
+    let p = try plan(.omni, ref: ref, transcript: refText)
+    let f = p.speakerFallback()
+    #expect(p.mode == .clone && f.mode == .speaker && f.transcript == nil)
+    #expect(f.warnings.map(\.code) == ["voice_ref_text_ignored"] && f.effective["x-ming.clone_fallback"] == true)
+    #expect(ranOutOfSteps(MingPackageError.synthesisFailed("the model did not finish fragment 1 within its step budget (x)")))
+    #expect(!ranOutOfSteps(MingPackageError.synthesisFailed("something else")))
 }

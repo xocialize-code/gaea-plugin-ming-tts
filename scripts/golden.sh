@@ -6,10 +6,10 @@
 #   scripts/golden.sh <out-dir>     (after scripts/build-plugin.sh)
 #   MODELS_ONLY="ming-3.0-tts-0.5b ming-omni-tts-0.5b ming-omni-tts-16.8b-a3b"  to run some models only
 #
-# Cases. Ming-3.0: its own voice, a built-in English voice with a pause, a built-in Chinese voice, a clone of
+# Cases. Ming-3.0: its own voice; on ming-3.0-tts-0.5b-voices a built-in English voice with a pause and a built-in Chinese voice; a clone of
 # scripts/fixtures/ref-en.wav, the clip's speaker with happy, slow and x-ming.pitch high, French by name, a voice
 # described by emotion.description, two designed samples (seed 7 and 8) and the first cloned back with its text.
-# Ming-omni: its own voice, a clone, the clip's speaker over a bird bed, a designed sample. The 16.8B: a clone of LARGE_REF, two 4 s
+# Ming-omni: its own voice, a clone, a clone of scripts/fixtures/speechlike.wav that falls back to its speaker, the clip's speaker over a bird bed, a designed sample. The 16.8B: a clone of LARGE_REF, two 4 s
 # sounds (seed 5 and 6), and a sound the model ends itself.
 set -uo pipefail
 ROOT=${0:A:h:h}
@@ -40,6 +40,7 @@ same() { # name, gpp wav, inproc wav: byte for byte, and audible (a silent take 
 }
 outputs() { grep -o '"path":"[^"]*"' $1 | sed 's/"path":"//; s/"$//; s/\\\//\//g' }
 lane() { [[ $1 == ming-omni-tts-16.8b-a3b ]] && print int4 || print bf16 }
+V=ming-3.0-tts-0.5b-voices
 gpp() { # name, model, operation, seed, params json, --text/--input args… → the job's outputs copied to <name>-gpp-<i>.wav
   local name=$1 model=$2 op=$3 seed=$4 params=$5; shift 5
   $CHECK $B --operation $op --model $model --lane $(lane $model) --params $params --seed $seed "$@" \
@@ -62,8 +63,8 @@ DESC='一位四十多岁的女性，声音温暖低沉，语速从容，略带�
 if (( ${ONLY[(I)ming-3.0-tts-0.5b]} )); then
   M=ming-3.0-tts-0.5b
   speak m3-default $M 42 '{}' "$EN" NONE
-  speak m3-preset $M 3 '{"voice":"US_Emma"}' 'Good morning. [pause 0.5s] The kettle is on, and the post has come.' NONE --voice US_Emma
-  speak m3-preset-zh $M 4 '{"voice":"ling-xiaorou"}' '今天天气很好，我们去公园散步吧。' NONE --voice ling-xiaorou
+  speak m3-preset $V 3 '{"voice":"US_Emma"}' 'Good morning. [pause 0.5s] The kettle is on, and the post has come.' NONE --voice US_Emma
+  speak m3-preset-zh $V 4 '{"voice":"ling-xiaorou"}' '今天天气很好，我们去公园散步吧。' NONE --voice ling-xiaorou
   speak m3-clone $M 9 '{}' "$EN" CLONE --ref $REF --ref-text "$REFTEXT"
   speak m3-control $M 9 '{"emotion":{"label":"happy"},"speed":0.7,"x-ming.pitch":"high"}' "$EN" SPEAKER --ref $REF --emotion happy --speed 0.7 --pitch high
   speak m3-french $M 11 '{"language":"fr"}' 'Bonjour, je vous lis cette phrase en français.' NONE --language fr
@@ -83,6 +84,12 @@ if (( ${ONLY[(I)ming-omni-tts-0.5b]} )); then
   M=ming-omni-tts-0.5b
   speak omni-default $M 42 '{}' "$EN" NONE
   speak omni-clone $M 9 '{}' "$EN" CLONE --ref $REF --ref-text "$REFTEXT"
+  # A clip that isn't speech, with a transcript it doesn't say (the conformance suite's kind): the clone can't finish,
+  # so the worker speaks in the clip's speaker instead (0.1.1).
+  FALLBACK=(--input "voice_ref=$ROOT/scripts/fixtures/speechlike.wav" --text "voice_ref_text=Hello from the reference clip.")
+  speak omni-fallback $M 1 '{}' 'Hello from the conformance suite.' FALLBACK --ref $ROOT/scripts/fixtures/speechlike.wav --ref-text 'Hello from the reference clip.'
+  if grep -q voice_ref_text_ignored $OUT/omni-fallback-gpp.log && grep -q '"voice":"speaker"' $OUT/omni-fallback-inproc.json; then pass=$((pass+1)); say "PASS  omni-fallback: the clone fell back to the speaker, with voice_ref_text_ignored"
+  else fail=$((fail+1)); say "FAIL  omni-fallback: no fallback reported"; fi
   speak omni-bed $M 21 '{"x-ming.ambience":{"description":"Birds chirping"}}' "$EN" SPEAKER --ref $REF --ambience 'Birds chirping'
   gpp omni-design $M audio.design_voice 7 '{"language":"zh"}' --text "description=$DESC"
   $INPROC design --model $M --description "$DESC" --language zh --seed 7 --models-root "$MODELS" --out-dir $OUT/omni-design-inproc 2>> $LOG | tail -1 > $OUT/omni-design-inproc.json

@@ -42,7 +42,7 @@ await engine.useModelStore(ModelStore(root: modelsRoot))
 let id = PackageID(variant.id)
 let lane = lanes(variant)[0]
 switch variant {
-case .ming3: _ = try await engine.register(Ming3Package.registration, configuration: lane.configuration, id: id)
+case .ming3, .ming3Voices: _ = try await engine.register(Ming3Package.registration, configuration: lane.configuration, id: id)
 case .omni: _ = try await engine.register(MingOmniPackage.registration, configuration: lane.configuration, id: id)
 case .omniLarge: _ = try await engine.register(MingOmniLargePackage.registration, configuration: lane.configuration, id: id)
 }
@@ -97,11 +97,11 @@ default:
                              transcript: option("--ref-text"), language: option("--language"),
                              emotion: fields.isEmpty ? nil : .object(fields), speed: option("--speed").flatMap(Double.init),
                              pitch: option("--pitch"), volume: option("--volume"), ambience: ambience, seed: seed)
-    let pcm = try await speak(plan.pieces) { words in try await draw(request(plan, words: words), run: run) }
+    let (pcm, ran) = try await speakTake(plan, run: run)
     if let out = option("--out") { try wav16(pcm).write(to: URL(fileURLWithPath: out)) }
-    result["voice"] = plan.mode.rawValue
+    result["voice"] = ran.mode.rawValue
     result["audio_s"] = Double(pcm.count / 2) / Double(sampleRate)
-    result["warnings"] = plan.warnings.map(\.code)
+    result["warnings"] = ran.warnings.map(\.code)
 }
 result["run_s"] = seconds(since: clock)
 var usage = rusage()

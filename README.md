@@ -1,7 +1,7 @@
 # gaea-plugin-ming-tts
 
-Ant Group's Ming TTS family as a [Gaea](https://github.com/xocialize-code/gaea) plugin on MES Audio 0.1. It has three
-models, each its own engine package from [mlx-ming-tts-swift](https://github.com/xocialize/mlx-ming-tts-swift) 0.2.0,
+Ant Group's Ming TTS family as a [Gaea](https://github.com/xocialize-code/gaea) plugin on MES Audio 0.1. It has four
+models on three engine packages from [mlx-ming-tts-swift](https://github.com/xocialize/mlx-ming-tts-swift) 0.2.0,
 run through MLXEngine on GaeaPluginKit. **Every model is named-only**: a request reaches one only if it names the model.
 
 Install it in Gaea 1.13.0 or later with `gaea plugins add https://github.com/xocialize-code/gaea-plugin-ming-tts`.
@@ -11,8 +11,13 @@ Install it in Gaea 1.13.0 or later with `gaea plugins add https://github.com/xoc
 | Model | Operations | Lane | Licence |
 |---|---|---|---|
 | `ming-3.0-tts-0.5b` (Ming-3.0) | `audio.speak`, `audio.design_voice` | `bf16`, 3.4 GB + 2.8 GB while running | MIT |
+| `ming-3.0-tts-0.5b-voices` (Ming-3.0's 228 built-in voices) | `audio.speak` | `bf16`, 3.4 GB + 2.8 GB | MIT |
 | `ming-omni-tts-0.5b` (Ming-omni) | `audio.speak`, `audio.design_voice` | `bf16`, 3.4 GB + 2.8 GB | Apache-2.0 |
 | `ming-omni-tts-16.8b-a3b` (Ming-omni 16.8B-A3B, mixture of experts) | `audio.speak`, `audio.design_voice`, `audio.generate` | `int4`, 10.6 GB + 2.0 GB | Apache-2.0 |
+
+The two Ming-3.0 ids share the weights but load separately, so having both resident costs a second 3.4 GB; Gaea charges
+each on its own. They're split because a built-in voice takes no control, and MES gates each offer's parameters on their
+own: one offer listing both voices and emotions would promise a pair the model refuses (0.1.1).
 
 Every output is 16-bit mono WAV at 44.1 kHz. Gaea converts it to whatever format the request asks for. A seeded request
 is reproducible, because each package seeds MLX's random state itself.
@@ -26,12 +31,13 @@ the others. Ming-omni and the 16.8B speak zh and en.
 
 - **Clone.** You send `voice_ref` with `voice_ref_text` and no control. The clip is an acoustic prompt of at most 12 s,
   and this is the closest clone.
-- **Control.** This covers every other request. The voice is one of four:
+- **Control.** This covers every other request. The voice is one of three:
   - the clip's speaker: `voice_ref` without its transcript, up to 30 s, where a longer clip is trimmed;
-  - one of Ming-3.0's **228 built-in voices**, chosen with `voice`, with ids in toneless pinyin such as `ling-xiaorou`,
-    plus `US_Emma`, `UK_George` and `UK_Charlotte`;
   - a voice described by `emotion.description`, on Ming-3.0 only;
   - the model's own.
+- **Built-in voices**, on `ming-3.0-tts-0.5b-voices` only: one of **228**, chosen with `voice`, with ids in toneless
+  pinyin such as `ling-xiaorou` (many carry an emotion, such as `ling-xinyuan-happy`), plus `US_Emma`, `UK_George` and
+  `UK_Charlotte`. Any length of text. That offer takes no emotion, speed, extension or reference clip.
 
 **Controls.** Controls apply in control mode:
 - an emotion label: neutral, happy, sad, angry, afraid, disgusted, surprised, calm or melancholic;
@@ -46,9 +52,13 @@ the others. Ming-omni and the 16.8B speak zh and en.
 `voice_ref_text_ignored`, because the model ignores controls when it has one. A clone reference over 12 s is handled the
 same way.
 
+**A clone that can't finish.** When the model can't finish a clone (the transcript doesn't match the clip, or the clip
+isn't clear speech), the worker draws the whole take again from the clip's speaker alone. It warns `voice_ref_text_ignored`,
+saying the voice is near the clip's but not a clone, and reports `x-ming.clone_fallback` in `effective` (0.1.1). The failed clone uses up its step budget first, so such a
+take is slow: about 40 s for a short line on Ming-omni 0.5B.
+
 **Refused before anything runs**, each with its MES code:
 - a control on the model's own voice, which needs a speaker to hold;
-- a control beside a built-in voice, because the voice is itself the caption;
 - `emotion.description` combined with speed, pitch or volume;
 - more than one sentence (24 words or Chinese characters) in the model's own voice or a described voice, because the
   voice would change between sentences. This one is `out_of_limits`.
