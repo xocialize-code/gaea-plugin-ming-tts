@@ -40,7 +40,7 @@ gpp() { # name, model, operation, seed, params json, --text/--input args… → 
     --models-root "$MODELS" --budget 64000000000 --timeout 900 --session $OUT/$name.gpp > $OUT/$name-gpp.log 2>&1
   local i=0; for f in $(outputs $OUT/$name-gpp.log); do [[ -f $f ]] && cp $f $OUT/$name-gpp-$i.wav; i=$((i+1)); done
 }
-peak() { grep -o '"peakBytes":[0-9]*' $OUT/$1-gpp.log | cut -d: -f2 | sort -n | tail -1 }
+peak() { grep -o 'peak [0-9]* B' $OUT/$1-gpp.log | awk '{print $2}' | sort -n | tail -1 }
 # speak <name> <model> <seed> <params json> <text> <gpp extra args (array name)> [inproc args…]
 speak() {
   local name=$1 model=$2 seed=$3 params=$4 text=$5 extra=$6; shift 6
@@ -70,7 +70,7 @@ if (( ${ONLY[(I)ming-3.0-tts-0.5b]} )); then
   SAMPLETEXT=$(python3 -c "import json,sys; print(json.load(open(sys.argv[1]))['text'])" $OUT/m3-design-inproc.json)
   DESIGNED=(--input "voice_ref=$OUT/m3-design-gpp-0.wav" --text "voice_ref_text=$SAMPLETEXT")
   speak m3-designed-clone $M 13 '{}' 'The clone reads a new line now, in the voice it was given.' DESIGNED --ref $OUT/m3-design-gpp-0.wav --ref-text "$SAMPLETEXT"
-  say "      Ming-3.0 worker peak (memory reports): $(peak m3-clone) bytes"
+  say "      Ming-3.0 worker peak (phys_footprint, host read): $(peak m3-clone) bytes"
 fi
 
 if (( ${ONLY[(I)ming-omni-tts-0.5b]} )); then
@@ -81,7 +81,7 @@ if (( ${ONLY[(I)ming-omni-tts-0.5b]} )); then
   gpp omni-design $M audio.design_voice 7 '{"language":"zh"}' --text "description=$DESC"
   $INPROC design --model $M --description "$DESC" --language zh --seed 7 --models-root "$MODELS" --out-dir $OUT/omni-design-inproc 2>> $LOG | tail -1 > $OUT/omni-design-inproc.json
   same "omni design sample 0 (seed 7)" $OUT/omni-design-gpp-0.wav $OUT/omni-design-inproc/samples-0.wav
-  say "      Ming-omni worker peak (memory reports): $(peak omni-clone) bytes"
+  say "      Ming-omni worker peak (phys_footprint, host read): $(peak omni-clone) bytes"
 fi
 
 if (( ${ONLY[(I)ming-omni-tts-16.8b-a3b]} )); then
@@ -95,7 +95,7 @@ if (( ${ONLY[(I)ming-omni-tts-16.8b-a3b]} )); then
   gpp large-sound-free $M audio.generate 8 '{}' --text "prompt=Thunder rumbling in the distance"
   $INPROC sound --model $M --prompt 'Thunder rumbling in the distance' --seed 8 --models-root "$MODELS" --out-dir $OUT/large-sound-free-inproc 2>> $LOG | tail -1 > $OUT/large-sound-free-inproc.json
   same "large sound the model ended (seed 8)" $OUT/large-sound-free-gpp-0.wav $OUT/large-sound-free-inproc/sounds-0.wav
-  say "      16.8B worker peak (memory reports): $(peak large-clone) bytes"
+  say "      16.8B worker peak (phys_footprint, host read): $(peak large-clone) bytes"
 fi
 
 for s in $OUT/*.gpp; do
